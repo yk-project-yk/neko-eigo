@@ -12,4 +12,4 @@ http.createServer((q,r)=>{const u=q.url.split('?')[0];
  if(u==='/_clear'){for(const k in props)delete props[k];return r.end()}
  if(u==='/exec'){let b='';q.on('data',d=>b+=d).on('end',()=>{if(!up)return r.destroy();r.setHeader('Content-Type','application/json');r.end(ctx.doPost({postData:{contents:b}}).t)});return}
  let f=path.join(__dirname,'app',u==='/'?'index.html':u);if(!fs.existsSync(f)){r.statusCode=404;return r.end()}
- let c=fs.readFileSync(f);if(u==='/config.js')c=String(c).replace("GAS_URL:''","GAS_URL:'http://localhost:8123/exec'");r.setHeader('Content-Type',MT[f.split('.').pop()]||'text/plain');r.end(c)}).listen(8123);
+ let c=fs.readFileSync(f);if(u==='/config.js')c=String(c).replace(/GAS_URL:'[^']*'/,"GAS_URL:'http://localhost:8123/exec'");r.setHeader('Content-Type',MT[f.split('.').pop()]||'text/plain');r.end(c)}).listen(8123);
