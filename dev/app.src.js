@@ -26,7 +26,7 @@ const lvOf=id=>(W[id]||G[id]).T.lv;
 // ===== 日付 =====
 const ymd=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 const today=(p=0)=>{const d=new Date();return ymd(new Date(d.getFullYear(),d.getMonth(),d.getDate()+p))};
-const hm=()=>{const d=new Date();return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')};
+const hm=(d=new Date())=>{return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')};
 const DATE=/^\d{4}-\d\d-\d\d$/,TIME=/^\d\d:\d\d$/;
 const md=d=>{const x=new Date(d+'T00:00');return`${x.getMonth()+1}/${x.getDate()}（${'日月火水木金土'[x.getDay()]}）`};
 const week=()=>{const w=(new Date().getDay()+6)%7;return Array.from({length:7},(_,i)=>today(i-w))};
@@ -48,8 +48,12 @@ function clean(o){ // 保存データや控えは、決まった形だけを受�
   if(!r.set.goal)r.set.goal=3;
   return r;
 }
-let D=clean(load(KEY)),S=null,tab='home',th=null,keep=true,cnt=Math.max(0,...Object.values(D.seen));
-const save=()=>{keep=store(KEY,D)};
+const idb=new Promise(ok=>{try{const q=indexedDB.open('neko-eigo',1);q.onupgradeneeded=()=>q.result.createObjectStore('kv');q.onsuccess=()=>ok(q.result);q.onerror=q.onblocked=()=>ok(null)}catch{ok(null)}});
+const idbGet=()=>idb.then(db=>db&&new Promise(ok=>{try{const q=db.transaction('kv').objectStore('kv').get('all');q.onsuccess=()=>ok(q.result||null);q.onerror=()=>ok(null)}catch{ok(null)}})).catch(()=>null);
+const idbPut=v=>idb.then(db=>{if(db)try{db.transaction('kv','readwrite',{durability:'strict'}).objectStore('kv').put(v,'all')}catch{}}).catch(()=>{});
+let D=clean(load(KEY)),savedAt=load(KEY)?.at||0,S=null,tab='home',th=null,keep=true,cnt=Math.max(0,...Object.values(D.seen));
+const save=()=>{savedAt=Date.now();keep=store(KEY,{...D,at:savedAt});snap()};
+const snap=()=>idbPut({d:{...D,at:savedAt},c:C,s:load(SKEY)}),ses=v=>{store(SKEY,v);snap()},keepC=()=>{store(CKEY,C);snap()};
 const look=()=>document.documentElement.style.fontSize=[17,19,22][D.set.size]+'px';
 const due=(L=D.set.lv)=>Object.keys(D.items).filter(k=>D.items[k].s<3&&D.items[k].d<=today()&&lvOf(k)===L).sort((a,b)=>D.items[a].d<D.items[b].d?-1:1);
 const nextLes=()=>LES.find(l=>l.T.lv===D.set.lv&&!D.done[l.id]);
@@ -58,7 +62,7 @@ const nextLes=()=>LES.find(l=>l.T.lv===D.set.lv&&!D.done[l.id]);
 const ONLINE=/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(CONFIG.GAS_URL)||/^http:\/\/localhost[:/]/.test(CONFIG.GAS_URL);
 const AB='ABCDEFGHJKMNPQRSTVWXYZ23456789',CODE=/^[A-HJKMNP-TV-Z2-9]{4}(-[A-HJKMNP-TV-Z2-9]{4}){3}$/;
 const newCode=()=>{const a=[];while(a.length<16){const v=crypto.getRandomValues(new Uint8Array(1))[0];if(v<240)a.push(AB[v%30])}return a.join('').match(/.{4}/g).join('-')};
-let C=load(CKEY);if(!C||!CODE.test(C.c))C={c:newCode(),at:0,n:0};store(CKEY,C);
+let C=load(CKEY);const okC=c=>c&&CODE.test(c.c);
 const pack=()=>JSON.stringify({v:1,i:Object.entries(D.items).map(([k,v])=>[k,v.s,v.d,v.k??-1]),f:D.done,y:D.days,n:D.n,h:D.hist.map(h=>[h.d,h.t,h.k,h.ok,h.all]),e:D.seen,t:D.set});
 const unpack=s=>{const o=JSON.parse(s);if(o.v!==1)return o;return{items:Object.fromEntries(o.i.map(([k,s,d,t])=>[k,{s,d,k:t}])),done:o.f,days:o.y,n:o.n,hist:o.h.map(([d,t,k,ok,all])=>({d,t,k,ok,all})),seen:o.e,set:o.t}};
 async function call(o){
@@ -69,7 +73,7 @@ let busy=false;
 async function sync(){ // 終わったあとや開いたときに、裏で送る
   if(!ONLINE||busy||navigator.onLine===false)return;busy=true;
   try{
-    if(D.n>C.n){const code=C.c,n=D.n,r=await call({a:'save',c:code,n,d:pack()});if(r.ok&&C.c===code){C.at=Date.now();C.n=n;store(CKEY,C)}}
+    if(D.n>C.n){const code=C.c,n=D.n,r=await call({a:'save',c:code,n,d:pack()});if(r.ok&&C.c===code){C.at=Date.now();C.n=n;keepC()}}
     let q=load(RKEY)||[];
     while(q.length){const r=await call({a:'report',c:C.c,...q[0]});if(!r.ok&&!r.drop)break;q=(load(RKEY)||[]).slice(1);store(RKEY,q)}
   }catch{}finally{busy=false}
@@ -109,9 +113,10 @@ function speak(t){if(!TTS)return;clearTimeout(sayT);unlocked=true;
 const snd=(t,l='音を聞く')=>TTS?`<button class="snd" data-say="${t}">${ICO}${l}</button>`:'';
 const kana=w=>D.set.kana?`<div class="kana">${w.kana}</div>`:'';
 const inFrame=(()=>{try{return window.top!==window}catch{return true}})();
+const standalone=!!navigator.standalone||matchMedia('(display-mode: standalone)').matches;
 function tip(){ // 記録が消えにくいよう、ホーム画面から使ってもらう
-  if(inFrame||!/iPhone|iPad/.test(navigator.userAgent)||navigator.standalone)return'';
-  return`<div class="tip"><div class="in">${/Line\//i.test(navigator.userAgent)?'<b>LINEの中で開いています</b>メニューから「Safariで開く」（ブラウザで開く）を選んでください。':'<b>先にホーム画面へ追加してください</b>共有ボタン →「ホーム画面に追加」。できたアイコンから始めると、記録が消えにくくなります。'}</div></div>`;
+  if(inFrame||!/iPhone|iPad/.test(navigator.userAgent)||standalone)return'';
+  return`<div class="tip"><div class="in">${/Line\//i.test(navigator.userAgent)?'<b>LINEの中で開いています</b>メニューから「Safariで開く」（ブラウザで開く）を選んでください。':'<b>先にホーム画面へ追加してください</b>共有ボタン →「ホーム画面に追加」。できたアイコンから始めてください。ここ（ブラウザ）でつけた記録は、アイコンのほうには自動で移りません。'+(D.n?'移すときは、設定の「引き継ぎコード」を使います。':'')}</div></div>`;
 }
 function home(){
   const d=due(),L=D.set.lv,nx=nextLes(),h=new Date().getHours(),se=load(SKEY),ok=se&&valid(se);
@@ -167,7 +172,7 @@ function sett(){
   <div class="gap">${ONLINE?`<div class="ex" style="margin:0"><span class="note">引き継ぎコード</span><br><b>${C.c}</b><br><span class="note">${a?`最後の控え：${md(ymd(a))} ${String(a.getHours()).padStart(2,'0')}:${String(a.getMinutes()).padStart(2,'0')}`:'控えは、次に1回終わったときに残ります。'}</span></div>`:''}<button class="second" id="cp" data-a="copy" aria-live="polite">引き継ぎコードをコピー</button>
   <input type="text" id="code" aria-label="引き継ぎコード" placeholder="もどすときは、ここにコードをはる" autocomplete="off" autocapitalize="characters" spellcheck="false"><button class="second" id="rst" data-a="restore">このコードで記録をもどす</button><p id="msg" role="status" style="font-weight:700"></p></div></section>
   <section><h2>はじめからやり直す</h2><div class="gap" id="rs"><button class="second" data-a="ask-reset">記録を消す</button></div></section>
-  <p class="note" style="margin-top:26px">ねこと英語 ${CONFIG.VER}</p></div>`;
+  <p class="note" style="margin-top:26px">ねこと英語 ${CONFIG.VER}<br>記録：${D.n}回分　最後の保存：${savedAt?md(ymd(new Date(savedAt)))+' '+hm(new Date(savedAt)):'まだ'}<br>開き方：${inFrame?'Claude':standalone?'ホーム画面のアイコン':'ブラウザ'}</p></div>`;
 }
 const VIEW={home,log,set:sett,pick,theme};
 function draw(top=true){
@@ -193,7 +198,7 @@ function start(l){
   else{const f=Object.fromEntries(l.w.map(id=>[id,shuf(FORMS(id))]));q=[...l.w.map(id=>({k:'intro',id})),...shuf(l.w).map(id=>mkw(id,f[id][0])),...shuf(l.w).map(id=>mkw(id,f[id][1]))]}
   run({les:l.id,key:l.id,q,i:0,bad:[]});
 }
-function run(s){S=s;nav.hidden=true;app.className='les';store(SKEY,S);step()}
+function run(s){S=s;nav.hidden=true;app.className='les';ses(S);step()}
 const pics=q=>`<div class="opts two">${q.o.map(x=>`<button data-o="${x}">${q.o.every(y=>W[y].pic)?`<em aria-hidden="true">${W[x].pic}</em>`:''}${W[x].ja}</button>`).join('')}</div>`;
 const ens=q=>`<div class="opts">${q.o.map(x=>`<button data-o="${x}">${W[x]?W[x].en:x}</button>`).join('')}</div>`;
 const BL='<span aria-label="空欄">＿＿</span>',big=(t,n)=>`<div class="en${t.length>n?' s':''}">${t.replace('___',BL)}</div>`;
@@ -225,7 +230,7 @@ function answer(ok){
   const q=S.q[S.i],w=W[q.id],g=G[q.id];
   D.seen[q.id]=++cnt;
   if(!ok){if(!S.bad.includes(q.id))S.bad.push(q.id);D.items[q.id]={s:0,d:today(1)};S.q.push({...q,o:shuf(q.o)})}
-  save();S.kinds=S.kinds||{};if(w)S.kinds[q.id]=FN.indexOf(q.k);store(SKEY,{...S,i:S.i+1,put:undefined});
+  save();S.kinds=S.kinds||{};if(w)S.kinds[q.id]=FN.indexOf(q.k);ses({...S,i:S.i+1,put:undefined});
   const f=document.createElement('div');f.className='fb '+(ok?'ok':'ng');f.setAttribute('role','status');
   f.innerHTML=`<div class="in"><div class="row">${catSvg(ok?'joy':'')}<div><h3>${ok?shuf(['せいかい！','ばっちり！','その調子！'])[0]:'おしい！ 答えはこれ'}</h3><div class="en">${full(q.id)}${w?`<span style="font-size:1rem">　${w.ja}</span>`:''}</div>${w?`<div>${w.ex}<br><span class="note">${w.exj}</span></div>`:`<div>${g.y}</div>`}${ok?'':'<div class="note">あとでもう一度出るよ。</div>'}</div></div><button class="link" data-a="odd">この問題、変かも</button><button class="main" data-a="next">つぎへ</button></div>`;
   for(const b of app.querySelectorAll('[data-o],[data-t],[data-u],#chk'))b.disabled=true;
@@ -242,7 +247,7 @@ function finish(){
   const b=lv(),first=!D.days[today()];D.n++;D.days[today()]=(D.days[today()]||0)+1;if(S.les)D.done[S.les]=(D.done[S.les]||0)+1;
   const H={d:today(),t:hm(),k:S.key,ok:ids.length-S.bad.length,all:ids.length};D.hist.push(H);if(D.hist.length>500)D.hist.shift();
   const pv=prevOf(H.k,D.hist.length-1),df=diff(H,pv),n=kname(H.k),wd=week().filter(x=>D.days[x]).length,up=lv()>b,bad=S.bad;
-  save();store(SKEY,null);S=null;app.className='les';
+  save();ses(null);S=null;app.className='les';
   app.innerHTML=`<div class="hero"><div class="in" style="min-height:0;padding-bottom:0"><h1>おつかれさま！</h1><p class="say">${up?`「${LV[lv()][1]}」になったよ！`:first?'今日のスタンプをもらったよ。':'もう1回できたね。すごい！'}</p>${scene('joy')}</div></div><div class="in" style="min-height:0"><section><h2>${n[0]}　${n[1]}</h2><div class="sc"><b>${H.ok}</b>／${H.all}問 正解</div>${pv&&pv.all===H.all?`<p class="cmp"><span>前回 ${pv.ok}</span><span aria-hidden="true">→</span><span class="now">今回 ${H.ok}</span>${df?`<b>${df}</b>`:''}</p>`:'<p class="note">次からは、前回の点数とくらべられます。</p>'}<p style="margin-bottom:10px">今週 ${wd}日目${wd>=D.set.goal?'。週の目標を達成！':`（目標は週${D.set.goal}日）`}</p>${bad.length?`<p>この${bad.length}問は、明日また復習に出ます。</p><div class="ex" style="margin-top:10px">${bad.map(id=>W[id]?`${W[id].en}（${W[id].ja}）`:full(id)).join('<br>')}</div>`:'<p style="margin-bottom:16px">ぜんぶ一度で正解でした。</p>'}</section><div class="foot"><button class="main bot" data-tab="home">ホームへもどる</button></div></div>`;
   scrollTo(0,0);sync();
 }
@@ -251,8 +256,8 @@ function finish(){
 const msg=t=>{const m=$('#msg');if(m)m.textContent=t};
 let sure='';
 const act={
-  next(){S.i++;delete S.put;store(SKEY,S);step()},
-  skip(){while(S.q[S.i].k==='p')S.i++;store(SKEY,S);step()},
+  next(){S.i++;delete S.put;ses(S);step()},
+  skip(){while(S.q[S.i].k==='p')S.i++;ses(S);step()},
   quit(){tab='home';draw()},
   today(){const s=load(SKEY),nx=nextLes();if(s&&valid(s))run(s);else if(due().length)run({les:null,key:'rv'+D.set.lv,q:due().slice(0,10).map(mk),i:0,bad:[]});else if(nx)start(nx);else act.mix()},
   mix(){run({les:null,key:'rn'+D.set.lv,q:shuf(fresh(ALL.filter(k=>lvOf(k)===D.set.lv),10)).map(mk),i:0,bad:[]})},
@@ -284,12 +289,12 @@ const act={
     }else{try{o=unpack(atob(v))}catch{}}
     if(!o||typeof o!=='object'||!o.items||!Number.isInteger(o.n))return msg('コードを読み取れませんでした。最初から最後まで、はってあるか確認してください。');
     if(D.n&&sure!==v){sure=v;return msg(`今の記録（${D.n}回分）は、コードの記録（${o.n}回分）に置きかわります。よければもう一度おしてください。`)}
-    sure='';D=clean(o);cnt=Math.max(0,...Object.values(D.seen));save();store(SKEY,null);
-    C=code?{c:code,at:Date.now(),n:D.n}:{c:newCode(),at:0,n:0};store(CKEY,C);look();sett();msg('記録をもどしました。');$('#msg').scrollIntoView({block:'center'});sync();
+    sure='';D=clean(o);cnt=Math.max(0,...Object.values(D.seen));save();ses(null);
+    C=code?{c:code,at:Date.now(),n:D.n}:{c:newCode(),at:0,n:0};keepC();look();sett();msg('記録をもどしました。');$('#msg').scrollIntoView({block:'center'});sync();
   },
   'ask-reset'(){$('#rs').innerHTML='<p style="font-weight:700">スタンプもねこの成長も、すべて消えます。</p><button class="main" data-a="cancel">やっぱりやめる</button><button class="second" data-a="reset" style="color:#b52d18">すべて消す</button>'},
   cancel(){$('#rs').innerHTML='<button class="second" data-a="ask-reset">記録を消す</button>'},
-  reset(){D=clean({set:D.set});cnt=0;save();store(SKEY,null);C={c:newCode(),at:0,n:0};store(CKEY,C);tab='home';draw()}
+  reset(){D=clean({set:D.set});cnt=0;save();ses(null);C={c:newCode(),at:0,n:0};keepC();tab='home';draw()}
 };
 document.addEventListener('click',e=>{
   const b=e.target.closest('button');if(!b||b.disabled)return;const d=b.dataset;
@@ -309,9 +314,15 @@ document.addEventListener('touchstart',()=>{},{passive:true}); // iPhoneで、�
 let day=today();
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible')return;if(day!==today()){day=today();if(!S&&app.className==='')draw()}sync()});
 addEventListener('online',sync);
-look();save();draw();
+async function boot(){
+  const v=load(KEY),w=await Promise.race([idbGet(),new Promise(ok=>setTimeout(()=>ok(null),v?400:1500))]);
+  if(w&&w.d&&(w.d.at||0)>(v?.at||0)){D=clean(w.d);savedAt=w.d.at;cnt=Math.max(0,...Object.values(D.seen));if(okC(w.c))C=w.c;store(SKEY,w.s||null)}
+  if(!okC(C))C=okC(w?.c)?w.c:{c:newCode(),at:0,n:0};
+  store(CKEY,C);look();save();draw();setTimeout(sync,1500);
+}
+addEventListener('pagehide',()=>{if(okC(C))save()});
+boot();
 navigator.storage?.persist?.().catch(()=>{});
-setTimeout(sync,1500);
 if('serviceWorker'in navigator&&!inFrame&&location.protocol.startsWith('http'))addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
 if(location.hostname==='localhost')window.T={W,G,LES,THEMES,ALL,clean,pack:()=>pack(),unpack,D:()=>D};
 })();

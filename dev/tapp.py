@@ -9,10 +9,10 @@ with sync_playwright() as p:
     def mk(w,h,bot=0,top=0,size=1):
         c=b.new_context(viewport={'width':w,'height':h},has_touch=True,is_mobile=True,device_scale_factor=1);pg=c.new_page();pg.on('pageerror',lambda e:E.append(str(e)))
         cdp=c.new_cdp_session(pg);cdp.send('Emulation.setSafeAreaInsetsOverride',{'insets':{'top':top,'bottom':bot,'left':0,'right':0}})
-        pg.goto(U);pg.evaluate('document.fonts.ready')
+        pg.goto(U);pg.wait_for_selector('[data-a=today]');pg.evaluate('document.fonts.ready')
         if size!=1:pg.click('nav [data-tab=set]');pg.click(f'[data-set=size][data-v="{size}"]');pg.click('nav [data-tab=home]')
         return c,pg,cdp
-    D=lambda pg:json.loads(pg.evaluate("localStorage['neko-eigo-v1']"))
+    D=lambda pg:{k:v for k,v in json.loads(pg.evaluate("localStorage['neko-eigo-v1']")).items() if k!='at'}
     def chk(pg,k,fit=None):
         N[0]+=1
         for x in pg.evaluate(A):bad.setdefault(x,k)
@@ -78,7 +78,7 @@ with sync_playwright() as p:
                 if z==1 and l=='p1-0':p5.screenshot(path=f'd_{name}_intro.png')
                 play(p5,k+l,1,fit);p5.click('main [data-tab=home]')
             p5.click('nav [data-tab=log]');chk(p5,k+'log');p5.click('nav [data-tab=set]');chk(p5,k+'set');c5.close()
-    c8,p8,_=mk(393,793,34);p8.evaluate("localStorage['neko-eigo-session']=JSON.stringify({les:null,key:'rn2',q:[{k:'g',id:'k2-8',o:['I',\"haven't\",'yet','eaten','lunch']}],i:0,bad:[]})");p8.reload();p8.click('[data-a=today]');[p8.click(f'[data-t="{i}"]') for i in range(5)];p8.click('#chk');print('別の正解',p8.get_attribute('.fb','class'))
+    c8,p8,_=mk(393,793,34);p8.evaluate("localStorage['neko-eigo-session']=JSON.stringify({les:null,key:'rn2',q:[{k:'g',id:'k2-8',o:['I',\"haven't\",'yet','eaten','lunch']}],i:0,bad:[]})");p8.reload();p8.wait_for_selector('[data-a=today]');p8.click('[data-a=today]');[p8.click(f'[data-t="{i}"]') for i in range(5)];p8.click('#chk');print('別の正解',p8.get_attribute('.fb','class'))
     c6,p6,_=mk(393,852,34,110);chk(p6,'claude枠');p6.screenshot(path='d_top.png');p6.click('[data-a=today]');chk(p6,'claude枠L','.bot')
     # 7) 速さ (CPU 4分の1, 遅めの4G)
     for lab in('1回目','2回目'):
