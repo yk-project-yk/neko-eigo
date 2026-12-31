@@ -49,10 +49,18 @@ function clean(o){ // 保存データや控えは、決まった形だけを受�
 }
 const idb=new Promise(ok=>{try{const q=indexedDB.open('neko-eigo',1);q.onupgradeneeded=()=>q.result.createObjectStore('kv');q.onsuccess=()=>ok(q.result);q.onerror=q.onblocked=()=>ok(null)}catch{ok(null)}});
 const idbGet=()=>idb.then(db=>db&&new Promise(ok=>{try{const q=db.transaction('kv').objectStore('kv').get('all');q.onsuccess=()=>ok(q.result||null);q.onerror=()=>ok(null)}catch{ok(null)}})).catch(()=>null);
-const idbPut=v=>idb.then(db=>{if(db)try{db.transaction('kv','readwrite',{durability:'strict'}).objectStore('kv').put(v,'all')}catch{}}).catch(()=>{});
+const idbPut=v=>idb.then(db=>{if(db)try{const t=db.transaction('kv','readwrite',{durability:'strict'}).objectStore('kv'),q=t.get('all');q.onsuccess=()=>{if(!((q.result?.d?.at||0)>v.d.at))t.put(v,'all')}}catch{}}).catch(()=>{}); // もっと新しい記録があれば、上書きしない
 let D=clean(load(KEY)),savedAt=load(KEY)?.at||0,S=null,tab='home',th=null,keep=true,cnt=Math.max(0,...Object.values(D.seen));
-const save=()=>{savedAt=Date.now();keep=store(KEY,{...D,at:savedAt});snap()};
+const save=()=>{savedAt=Math.max(Date.now(),savedAt+1);keep=store(KEY,{...D,at:savedAt});snap()};
 const snap=()=>idbPut({d:{...D,at:savedAt},c:C,s:load(SKEY)}),ses=v=>{store(SKEY,v);snap()},keepC=()=>{store(CKEY,C);snap()};
+// ほかの画面（2つ目のタブなど）で進んだ記録があれば、そちらに合わせる
+let dirty=false;
+function pull(){
+  dirty=false;const v=load(KEY);if(!v||!((v.at||0)>savedAt))return false;
+  D=clean(v);savedAt=v.at;cnt=Math.max(0,...Object.values(D.seen));const c=load(CKEY);if(okC(c))C=c;look();return true;
+}
+const idle=()=>!S&&app.className===''&&!$('#rx')?.value&&!$('#code')?.value;
+function fresher(){if(pull()&&idle()){const y=scrollY;draw(false);scrollTo(0,y)}}
 const look=()=>document.documentElement.style.fontSize=[17,19,22][D.set.size]+'px';
 const due=(L=D.set.lv)=>Object.keys(D.items).filter(k=>D.items[k].s<3&&D.items[k].d<=today()&&lvOf(k)===L).sort((a,b)=>D.items[a].d<D.items[b].d?-1:1);
 const nextLes=()=>LES.find(l=>l.T.lv===D.set.lv&&!D.done[l.id]);
@@ -70,16 +78,16 @@ async function call(o){
 }
 let busy=false;
 async function sync(){ // 終わったあとや開いたときに、裏で送る
-  if(!ONLINE||busy||navigator.onLine===false)return;busy=true;
+  if(!ONLINE||busy||navigator.onLine===false)return;busy=true;pull();
   try{
-    if(D.n>C.n){const code=C.c,n=D.n,r=await call({a:'save',c:code,n,d:pack()});if(r.ok&&C.c===code){C.at=Date.now();C.n=n;keepC()}}
+    if(D.n>C.n){const code=C.c,n=D.n,r=await call({a:'save',c:code,n,d:pack()});if(dirty)pull();if(r.ok&&C.c===code){C.at=Date.now();C.n=n;keepC()}}
     let q=load(RKEY)||[];
     while(q.length){const r=await call({a:'report',c:C.c,...q[0]});if(!r.ok&&!r.drop)break;q=(load(RKEY)||[]).slice(1);store(RKEY,q)}
   }catch{}finally{busy=false}
 }
 function report(type,q,text){
   const key='neko-eigo-rday',d=load(key),n=d&&d.d===today()?d.n:0;if(n>=10)return false;store(key,{d:today(),n:n+1});
-  const l=load(RKEY)||[];l.push({id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),t:type,q,x:text.slice(0,300),w:S?'問題':tab==='log'?'きろく':tab,v:CONFIG.VER,u:`${/iPhone|iPad|Android/.exec(navigator.userAgent)?.[0]||'その他'} ${/OS (\d+_\d+)/.exec(navigator.userAgent)?.[1]?.replace('_','.')||''} ${screen.width}x${screen.height}`,at:today()+' '+hm()});
+  const l=load(RKEY)||[];l.push({id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),t:type,q,x:text.slice(0,300),w:S?'問題':tab==='log'?'きろく':tab,v:CONFIG.VER,u:`${/iPhone|iPad|Android/.exec(navigator.userAgent)?.[0]||'その他'} ${/OS (\d+_\d+)/.exec(navigator.userAgent)?.[1]?.replace('_','.')||''} ${screen.width}x${screen.height} ${standalone?'アイコン':'ブラウザ'} 記録${D.n}回 控え${C.n}回`,at:today()+' '+hm()});
   store(RKEY,l.slice(-20));sync();return true;
 }
 
@@ -190,7 +198,7 @@ const RT=['問題のまちがい','表示がおかしい','音が出ない','記
 const repForm=()=>`<p class="note">困っていることをえらんで送ってください。ひとことは書かなくても大丈夫です。</p><div class="rt">${RT.map((x,i)=>`<button data-rt="${i}" aria-pressed="false">${x}</button>`).join('')}</div><textarea id="rx" maxlength="300" aria-label="ひとこと（なくてもOK）" placeholder="ひとこと（なくてもOK）"></textarea><button class="main" id="rs2" data-a="send" disabled>送る</button>`;
 function log(){
   rt=-1;const n=new Date(),y=n.getFullYear(),m=n.getMonth(),f=new Date(y,m,1).getDay(),c=new Date(y,m+1,0).getDate(),L=lv(),nl=LV[L+1];
-  app.innerHTML=`<div class="hero"><div class="in"><h1>${LV[L][1]}</h1><p class="say">${nl?`あと${nl[0]-D.n}回で「${nl[1]}」になるよ。`:'りっぱな先生ねこになりました！'}</p>${scene('joy')}<div class="nums"><div><b>${Object.keys(D.days).length}</b>スタンプ</div><div><b>${Object.keys(D.items).filter(k=>W[k]).length}</b>出会った単語</div><div><b>${Object.values(D.items).filter(x=>x.s===3).length}</b>身についた</div></div></div></div>
+  app.innerHTML=`<div class="hero"><div class="in"><h1>${LV[L][1]}</h1><p class="say">${nl?`あと${nl[0]-D.n}回で「${nl[1]}」になるよ。`:'りっぱな先生ねこになりました！'}</p>${scene('joy')}<div class="nums"><div><b>${Object.keys(D.days).length}</b>スタンプ</div><div><b>${Object.keys(D.items).filter(k=>W[k]).length}</b>出会った単語</div><div><b>${Object.values(D.items).filter(x=>x.s===3).length}</b>身についた</div></div><p class="nn">「身についた」は、1週間後の復習でも正解した単語と文法の数です。</p></div></div>
   <div class="in"><section><h2>${m+1}月のスタンプ</h2><p class="note">休んでも、へりません。</p><div class="cal">${'日月火水木金土'.split('').map(x=>`<span>${x}</span>`).join('')}${'<span></span>'.repeat(f)}${Array.from({length:c},(_,i)=>{const k=ymd(new Date(y,m,i+1));return`<span class="${D.days[k]?'on':''} ${k===today()?'today':''}">${D.days[k]?PAW:i+1}</span>`}).join('')}</div></section>
   <section><h2>点数の記録</h2><div id="hi">${histHtml()}</div></section>
   <section><h2>単語帳</h2><div id="wb">${wordHtml()}</div></section>
@@ -211,7 +219,7 @@ function sett(){
 }
 const VIEW={home,log,set:sett,pick,theme};
 function draw(top=true){
-  hush();S=null;document.querySelector('.fb')?.remove();nav.hidden=false;app.className='';more=wmore=false;VIEW[tab]();
+  hush();S=null;document.querySelector('.fb')?.remove();document.querySelector('.qt')?.remove();nav.hidden=false;app.className='';more=wmore=false;VIEW[tab]();
   const t=tab==='pick'||tab==='theme'?'home':tab;for(const b of nav.querySelectorAll('button'))b.dataset.tab===t?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current');
   if(top)scrollTo(0,0);
 }
@@ -293,7 +301,14 @@ let sure='';
 const act={
   next(){S.i++;delete S.put;ses(S);step()},
   skip(){while(S.q[S.i].k==='p')S.i++;ses(S);step()},
-  quit(){tab='home';draw()},
+  quit(){
+    if(!S||!S.i)return act['quit-yes']();
+    hush();const q=document.createElement('div');q.className='qt';q.setAttribute('role','dialog');q.setAttribute('aria-label','やめる確認');
+    q.innerHTML='<div><h3>ここでやめる？</h3><p>この回は、まだ点数に残りません。</p><p class="note">つづきは、ホームの「今日の1回」から始められます。</p><button class="main" data-a="quit-no">つづける</button><button class="second" data-a="quit-yes">やめる</button></div>';
+    document.body.append(q);q.querySelector('.main').focus({preventScroll:true});
+  },
+  'quit-no'(){document.querySelector('.qt')?.remove()},
+  'quit-yes'(){tab='home';draw()},
   today(){const s=load(SKEY),nx=nextLes();if(s&&valid(s))run(s);else if(due().length)run({les:null,key:'rv'+D.set.lv,q:due().slice(0,10).map(mk),i:0,bad:[]});else if(nx)start(nx);else act.mix()},
   mix(){run({les:null,key:'rn'+D.set.lv,q:shuf(fresh(ALL.filter(k=>lvOf(k)===D.set.lv),10)).map(mk),i:0,bad:[]})},
   mixall(){run({les:null,key:'rnm',q:shuf(fresh(ALL,10)).map(mk),i:0,bad:[]})},
@@ -332,7 +347,7 @@ const act={
   reset(){D=clean({set:D.set});cnt=0;save();ses(null);C={c:newCode(),at:0,n:0};keepC();tab='home';draw()}
 };
 document.addEventListener('click',e=>{
-  const b=e.target.closest('button');if(!b||b.disabled)return;const d=b.dataset;
+  const b=e.target.closest('button');if(!b||b.disabled)return;const d=b.dataset;if(dirty)pull();
   if(d.say)speak(d.say);
   else if(d.o){const q=S.q[S.i],a=G[q.id]?G[q.id].a:q.id,ok=d.o===a;b.classList.add(ok?'good':'bad');if(!ok)for(const x of app.querySelectorAll('[data-o]'))if(x.dataset.o===a)x.classList.add('good');answer(ok)}
   else if(d.t){if(!S.put.includes(+d.t)){S.put.push(+d.t);puts()}}
@@ -347,15 +362,18 @@ document.addEventListener('click',e=>{
 });
 document.addEventListener('touchstart',()=>{},{passive:true}); // iPhoneで、押した反応をすぐ出す
 let day=today();
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible')return;if(day!==today()){day=today();if(!S&&app.className==='')draw()}sync()});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible')return;fresher();if(day!==today()){day=today();if(!S&&app.className==='')draw()}sync()});
 addEventListener('online',sync);
+addEventListener('storage',e=>{if(e.key!==KEY&&e.key!==null)return;dirty=true;if(document.visibilityState==='visible')fresher()});
+addEventListener('pageshow',e=>{if(e.persisted)fresher()});
 async function boot(){
-  const v=load(KEY),w=await Promise.race([idbGet(),new Promise(ok=>setTimeout(()=>ok(null),v?400:1500))]);
+  const w=await Promise.race([idbGet(),new Promise(ok=>setTimeout(()=>ok(null),load(KEY)?400:1500))]);
+  pull();const v=load(KEY);
   if(w&&w.d&&(w.d.at||0)>(v?.at||0)){D=clean(w.d);savedAt=w.d.at;cnt=Math.max(0,...Object.values(D.seen));if(okC(w.c))C=w.c;store(SKEY,w.s||null)}
   if(!okC(C))C=okC(w?.c)?w.c:{c:newCode(),at:0,n:0};
   store(CKEY,C);look();save();draw();setTimeout(sync,1500);
 }
-addEventListener('pagehide',()=>{if(okC(C))save()});
+addEventListener('pagehide',()=>{if(okC(C)&&!((load(KEY)?.at||0)>savedAt))snap()});
 boot();
 navigator.storage?.persist?.().catch(()=>{});
 if('serviceWorker'in navigator&&!inFrame&&location.protocol.startsWith('http'))addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
